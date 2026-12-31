@@ -680,6 +680,10 @@ func (s *CoreSource) runFreeingPtys(params *jsonx.Object, failed error) (any, er
 // (hc:t3) the new tab's shell is started for: its terminal's parent.
 const CoreParentParam = "parent_pane"
 
+// CoreLeadParam is the same for a shell whose terminal is to have LeadLabel
+// and no parent.
+const CoreLeadParam = "lead_pane"
+
 // openShell is openShell: a shell in a new tab of a space, put in the
 // window the way Herdr.app would; on `machine` when given.
 func (s *CoreSource) openShell(spaceID, cwd, machine string) (string, error) {
@@ -710,6 +714,21 @@ func (s *CoreSource) openShellFor(spaceID, cwd, machine, parent string) (string,
 		return s.openShellOn(spaceID, cwd, machine)
 	}
 	return s.openShellParams(spaceID, cwd, nil)
+}
+
+// openShellCall is openShellFor for a tab.create or workspace.create on this
+// computer, by its CoreParentParam or CoreLeadParam. The label is there from
+// the terminal's first moment, so its row is never one of its own first.
+func (s *CoreSource) openShellCall(spaceID, cwd string, p *jsonx.Object) (string, error) {
+	lead := fromCoreID(paramStr(p, CoreLeadParam))
+	if lead == "" || strings.Contains(lead, "/") { // a label names a terminal beside it
+		return s.openShellFor(spaceID, cwd, "", paramStr(p, CoreParentParam))
+	}
+	return s.openShellParams(spaceID, cwd, func(run *jsonx.Object) {
+		if labels := objOf(run.Val("labels")); labels != nil {
+			labels.Set(LeadLabel, lead)
+		}
+	})
 }
 
 // openShellOn is openShell on another machine. Herdr Core starts it in its
@@ -1014,7 +1033,7 @@ func (s *CoreSource) callCore(method string, p *jsonx.Object, timeout time.Durat
 			if cwd = s.wslFolder(space, terms, cwd); cwd == "" {
 				cwd = s.home
 			}
-			address, err = s.openShellFor(spaceID, cwd, "", paramStr(p, CoreParentParam))
+			address, err = s.openShellCall(spaceID, cwd, p)
 		}
 		if err != nil {
 			return nil, err
@@ -1036,7 +1055,7 @@ func (s *CoreSource) callCore(method string, p *jsonx.Object, timeout time.Durat
 		}); err != nil {
 			return nil, err
 		}
-		address, err := s.openShellFor(id, cwd, "", paramStr(p, CoreParentParam))
+		address, err := s.openShellCall(id, cwd, p)
 		if err != nil {
 			return nil, err
 		}

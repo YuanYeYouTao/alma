@@ -288,6 +288,7 @@ func (r *CallRouter) toBackend(method string, params any, timeout time.Duration)
 		}
 	}
 	p.Delete(CoreParentParam) // Herdr Core's alone
+	p.Delete(CoreLeadParam)
 	if method == "tab.rename" && p.Has("if_label") {
 		// The old herdr has no conditional write. Read it directly just
 		// before the rename: the hub can still show an earlier label.

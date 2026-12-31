@@ -74,6 +74,7 @@ type sbSmartItem struct {
 	lgRow   lgFlatRow
 	nest    sbNestMark
 	members []int
+	fold    sbFoldRef // sidebar_fold.go
 }
 
 type sbSmartCatMenuState struct {
@@ -360,7 +361,49 @@ func (a *App) sbSmartBuild() {
 		return
 	}
 	sm.key = k
+	a.sbSmartFlatten()
+	if len(a.sb.mo.folds.smart.runs) > 0 {
+		sm.items = a.sbSmartFolds().built(func() []sbSmartItem {
+			a.sbSmartFlatten()
+			return sm.items
+		})
+	}
+}
 
+// sbSmartFolds is the smart list for its folds: a category ("sm:"), a
+// Lead's or a Legion's rows ("kids:").
+func (a *App) sbSmartFolds() sbFoldList[sbSmartItem] {
+	sm := &a.sb.smart
+	return sbFoldList[sbSmartItem]{
+		set: &a.sb.mo.folds.smart, state: &sm.list, lead: sm.lead, items: sm.items,
+		key: func(it *sbSmartItem) any { return it.key },
+		name: func(it *sbSmartItem) string {
+			switch {
+			case it.kind == sbSMHeader && it.uncat:
+				return "sm:" + sbUncat
+			case it.kind == sbSMHeader:
+				return "sm:" + it.cat.ID
+			case it.kind == sbSMLgRow:
+				return lgFlatFold(&it.lgRow)
+			case it.nest.kids > 0 && it.ti < len(a.threads):
+				return "kids:" + a.threads[it.ti].ID
+			}
+			return ""
+		},
+		gap: func(it *sbSmartItem) float32 {
+			if it.last {
+				return sbNavSubGap
+			}
+			return 0
+		},
+		ref: func(it *sbSmartItem) *sbFoldRef { return &it.fold },
+	}
+}
+
+func (a *App) sbSmartFlatten() {
+	sm := &a.sb.smart
+	a.sb.mo.foldIn = &a.sb.mo.folds.smart
+	defer func() { a.sb.mo.foldIn = nil }()
 	vis := a.sbVisible()
 	cats := append([]api.SmartCategory(nil), sm.state.Categories...)
 	sort.SliceStable(cats, func(i, j int) bool {
@@ -404,7 +447,7 @@ func (a *App) sbSmartBuild() {
 			count:   len(members),
 			members: members,
 		})
-		if a.sbSmartCollapsed(sectionID) {
+		if a.sbSmartCollapsed(sectionID) && !a.sbFoldHeld("sm:", sectionID) {
 			return
 		}
 		expanded := a.sbExpandTree(members, true, false)
@@ -487,7 +530,9 @@ func (a *App) sbSmartCard(c *ui.Context, p *theme.Palette, op float32) {
 	defer func() { a.f6.inSide = card.FocusWithin() }()
 
 	card.Children(func() {
-		ui.Box(c).Height(39).Shrink(0).DragWindow()
+		if !a.qq2006SidebarTitleBar(c, p) {
+			ui.Box(c).Height(39).Shrink(0).DragWindow()
+		}
 		a.qq2006ProfileCard(c, p)
 		if !collapsed {
 			a.hdsToggle(c, p, 0)
@@ -509,7 +554,11 @@ func (a *App) sbSmartCard(c *ui.Context, p *theme.Palette, op float32) {
 		}
 
 		vis := a.sbVisible()
-		ui.Column(c).Grow(1).Padding(6.5).Children(func() {
+		smartCol := ui.Column(c).Grow(1).Padding(6.5)
+		if qq2006On() {
+			qq2006BevelWell(smartCol.Margin(4, 4, 4, 4).Padding(4, 6, 4, 6), w3Re(qqC.listBg))
+		}
+		smartCol.Children(func() {
 			if a.selectMode {
 				a.selectBar(c, p, vis)
 			}
@@ -534,7 +583,12 @@ func (a *App) sbSmartCard(c *ui.Context, p *theme.Palette, op float32) {
 			g := &s.smartGlide
 			g.begin(p, mgRowRadius)
 			s.glideIn = g
-			list := ui.List(c, &sm.list, lead+len(sm.items), func(i int) {
+			more := a.sbSmartFolds().slide()
+			list := ui.List(c, &sm.list, lead+len(sm.items)+more, func(i int) {
+				if i == lead+len(sm.items) {
+					s.mo.folds.smart.end(c)
+					return
+				}
 				if i < lead {
 					ui.Column(c.Key("sb-smart-top")).Shrink(0).Children(func() {
 						if a.persCardShown() {
@@ -553,39 +607,7 @@ func (a *App) sbSmartCard(c *ui.Context, p *theme.Palette, op float32) {
 					return
 				}
 				it := &sm.items[idx]
-				switch it.kind {
-				case sbSMHeader:
-					a.sbSmartHeaderRow(c, p, it)
-				case sbSMLgRow:
-					_, _, _, denGap := p1DenRow()
-					ind := leadNestIndent(it.lgRow.depth, denGap)
-					sbHeadUnderRow(c, p, "sm-sub-"+it.key, it.last, func() {
-						switch it.lgRow.kind {
-						case lgFlatCmd:
-							a.lgCmdRow(c, p, it.lgRow.tree, ind)
-						case lgFlatAgent:
-							a.lgAgentRow(c, p, it.lgRow.agent, ind)
-						case lgFlatHerdr:
-							ind = lgLeafIndent(it.lgRow.leaf.baseDepth, it.lgRow.leaf.sessDepth, denGap)
-							guideX := lgLeafGuideX(it.lgRow.leaf.baseDepth, denGap)
-							a.lgHerdrSessionRow(c, p, it.lgRow.session, ind, guideX, it.lgRow.leaf.last)
-						}
-					})
-				case sbSMRow:
-					if it.ti < 0 || it.ti >= len(a.threads) {
-						return
-					}
-					t := &a.threads[it.ti]
-					sbHeadUnderRow(c, p, "sm-sub-"+it.key, it.last, func() {
-						if a.selectMode {
-							a.sbSelectRow(c, p, t)
-							return
-						}
-						s.rowUnder = true
-						a.threadRow(c, p, t, false)
-						s.rowUnder = false
-					})
-				}
+				it.fold.row(a, c, it.key, func() { a.sbSmartItemView(c, p, it) })
 			}).Grow(1).TrackScroll(&s.mo.smartScroll).ScrollbarStart()
 			sbBarGutter(list, 6.5)
 			s.glideIn = nil
@@ -606,6 +628,44 @@ func (a *App) sbPinnedList() []*api.Thread {
 		}
 	}
 	return out
+}
+
+// sbSmartItemView draws one item of the smart list.
+func (a *App) sbSmartItemView(c *ui.Context, p *theme.Palette, it *sbSmartItem) {
+	s := &a.sb
+	switch it.kind {
+	case sbSMHeader:
+		a.sbSmartHeaderRow(c, p, it)
+	case sbSMLgRow:
+		_, _, _, denGap := p1DenRow()
+		ind := leadNestIndent(it.lgRow.depth, denGap)
+		sbHeadUnderRow(c, p, "sm-sub-"+it.key, it.last, func() {
+			switch it.lgRow.kind {
+			case lgFlatCmd:
+				a.lgCmdRow(c, p, it.lgRow.tree, ind)
+			case lgFlatAgent:
+				a.lgAgentRow(c, p, it.lgRow.agent, ind)
+			case lgFlatHerdr:
+				ind = lgLeafIndent(it.lgRow.leaf.baseDepth, it.lgRow.leaf.sessDepth, denGap)
+				guideX := lgLeafGuideX(it.lgRow.leaf.baseDepth, denGap)
+				a.lgHerdrSessionRow(c, p, it.lgRow.session, ind, guideX, it.lgRow.leaf.last)
+			}
+		})
+	case sbSMRow:
+		if it.ti < 0 || it.ti >= len(a.threads) {
+			return
+		}
+		t := &a.threads[it.ti]
+		sbHeadUnderRow(c, p, "sm-sub-"+it.key, it.last, func() {
+			if a.selectMode {
+				a.sbSelectRow(c, p, t)
+				return
+			}
+			s.rowUnder = true
+			a.threadRow(c, p, t, false)
+			s.rowUnder = false
+		})
+	}
 }
 
 // sbSmartControlBar is the line over the categories.
@@ -725,6 +785,7 @@ func (a *App) sbSmartHeaderRow(c *ui.Context, p *theme.Palette, it *sbSmartItem)
 			}
 		})
 		if b.Clicked() && !moreClicked {
+			a.sbFoldAsk("sm:"+sectionID, a.sbSmartCollapsed(sectionID), 0)
 			a.sbSmartToggleCollapsed(sectionID)
 		}
 		if b.RightClicked() && !it.uncat {
